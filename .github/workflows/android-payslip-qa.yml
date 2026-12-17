@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feature/android-payslip-ocr-records-20261116
+      - smart-salary-next
     paths:
       - 'app/**'
       - 'tests/android-*.test.cjs'
