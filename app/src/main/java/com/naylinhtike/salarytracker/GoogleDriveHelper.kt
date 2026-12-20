@@ -50,7 +50,7 @@ class GoogleDriveHelper(private val context: Context) {
                 .setSpaces("appDataFolder")
                 .setQ("name = 'salary_tracker_backup.json' and trashed = false")
                 .setOrderBy("modifiedTime desc")
-                .setFields("files(id, name)")
+                .setFields("files(id, name, size, modifiedTime)")
                 .execute()
             
             val files = result.files
@@ -64,7 +64,8 @@ class GoogleDriveHelper(private val context: Context) {
             if (files.isNullOrEmpty()) {
                 service.files().create(metadata, contentStream).execute()
             } else {
-                service.files().update(files[0].id, null, contentStream).execute()
+                val targetFile = files.firstOrNull { (it.getSize() ?: 1L) > 0L } ?: files[0]
+                service.files().update(targetFile.id, null, contentStream).execute()
             }
             "Backup successful"
         }
@@ -72,26 +73,33 @@ class GoogleDriveHelper(private val context: Context) {
 
     suspend fun downloadBackup(account: GoogleSignInAccount): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
+            downloadBackupIfExists(account).getOrThrow()
+                ?: throw Exception("Google Drive တွင် Backup ဖိုင် မတွေ့ရှိပါ")
+        }
+    }
+
+    suspend fun downloadBackupIfExists(account: GoogleSignInAccount): Result<String?> = withContext(Dispatchers.IO) {
+        runCatching {
             val service = getDriveService(account)
-            
+
             val result = service.files().list()
                 .setSpaces("appDataFolder")
                 .setQ("name = 'salary_tracker_backup.json' and trashed = false")
                 .setOrderBy("modifiedTime desc")
                 .setFields("files(id, name, size, modifiedTime)")
                 .execute()
-            
+
             val files = result.files
             if (files.isNullOrEmpty()) {
-                throw Exception("Google Drive တွင် Backup ဖိုင် မတွေ့ရှိပါ")
+                return@runCatching null
             }
-            
+
             val targetFile = files.firstOrNull { (it.getSize() ?: 1L) > 0L } ?: files[0]
             val fileId = targetFile.id
             val inputStream = service.files().get(fileId).executeMediaAsInputStream()
             val text = inputStream.bufferedReader().use { it.readText() }
             if (text.isBlank()) {
-                throw Exception("Google Drive ရှိ Backup ဖိုင် ဗလာဖြစ်နေပါသည်")
+                return@runCatching null
             }
             text
         }

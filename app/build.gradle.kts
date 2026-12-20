@@ -9,10 +9,10 @@ android {
 
     signingConfigs {
         create("release") {
-            storeFile = file(System.getProperty("user.home") + "/.android/debug.keystore")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
+            storeFile = file(System.getenv("ANDROID_KEYSTORE_PATH") ?: (System.getProperty("user.home") + "/.android/debug.keystore"))
+            storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: "android"
+            keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: "androiddebugkey"
+            keyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: "android"
         }
     }
 
@@ -20,8 +20,8 @@ android {
         applicationId = "com.naylinhtike.salarytracker"
         minSdk = 24
         targetSdk = 36
-        versionCode = 7
-        versionName = "1.2.4"
+        versionCode = 22
+        versionName = "1.2.19"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

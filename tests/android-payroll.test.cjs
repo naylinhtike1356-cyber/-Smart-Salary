@@ -118,6 +118,13 @@ test('factory comparison reports differences by hours, earnings and deductions e
     assert.deepEqual(payroll.payslipLines(month, JSON.parse(JSON.stringify(entered))), groups);
 });
 
+test('Summary card contains inline editable hour inputs and does not contain separate factory panel', () => {
+    assert.equal(androidHtml.includes('summary-hour-input'), true);
+    assert.equal(androidHtml.includes('summary-diff-badge'), true);
+    assert.equal(androidHtml.includes('summary-factory-input-panel'), false);
+    assert.equal(androidHtml.includes('summary-toggle-factory-btn'), false);
+});
+
 test('Android automatic backup batches saves and discards a pending upload on account change', () => {
     const block = androidHtml.slice(androidHtml.indexOf('        let autoCloudBackupTimer;'), androidHtml.indexOf('        const loadState ='));
     const localWrites = [];
@@ -172,4 +179,59 @@ test('Android leave summary counts unique annual leave dates in the displayed ye
         { date: '2026-10-08', type: 'unpaid_leave' }
     ];
     assert.equal(vm.runInNewContext(computation + '\ntotalUsedLeaveDays', { state: { timeData }, monthKey: '2026-10' }), 2);
+});
+
+test('Entry modal contains custom break time controls and calculation engine respects custom break minutes', () => {
+    assert.equal(androidHtml.includes('id="entry-break-control-card"'), true);
+    assert.equal(androidHtml.includes('id="entry-break-chips"'), true);
+    assert.equal(androidHtml.includes('id="entry-break-input"'), true);
+    assert.equal(androidHtml.includes('id="entry-break-reset-btn"'), true);
+
+    const calcFuncCode = androidHtml.slice(
+        androidHtml.indexOf('const calculateShiftBreakAndNightHours ='),
+        androidHtml.indexOf('window.calculateShiftBreakAndNightHours =')
+    );
+    const mockState = {
+        settings: {
+            break_time: '1',
+            breaks: {
+                lunch_start: '12:00',
+                lunch_end: '13:00',
+                dinner_start: '18:00',
+                dinner_end: '18:30',
+                night_snack_start: '00:00',
+                night_snack_end: '01:00',
+                night_ot_start: '05:00',
+                night_ot_end: '05:30'
+            }
+        }
+    };
+    const fn = vm.runInNewContext(calcFuncCode + '\ncalculateShiftBreakAndNightHours', {
+        state: mockState
+    });
+
+    // 08:00 to 17:00 (9 elapsed hours).
+    // Default 1 hour lunch break -> 8 hours work (totalBreakMs = 60 mins).
+    const defaultShift = fn('2026-11-20', '08:00', '17:00', false, false, null);
+    assert.equal(defaultShift.isValid, true);
+    assert.equal(defaultShift.totalBreakMs, 60 * 60 * 1000);
+    assert.equal(defaultShift.totalDurationMs, 8 * 60 * 60 * 1000);
+    assert.equal(defaultShift.baseDurationMs, 8 * 60 * 60 * 1000);
+    assert.equal(defaultShift.otDurationMs, 0);
+
+    // Custom 0 break minutes -> 9 hours work (8h base + 1h OT).
+    const zeroBreakShift = fn('2026-11-20', '08:00', '17:00', false, false, 0);
+    assert.equal(zeroBreakShift.isValid, true);
+    assert.equal(zeroBreakShift.totalBreakMs, 0);
+    assert.equal(zeroBreakShift.totalDurationMs, 9 * 60 * 60 * 1000);
+    assert.equal(zeroBreakShift.baseDurationMs, 8 * 60 * 60 * 1000);
+    assert.equal(zeroBreakShift.otDurationMs, 1 * 60 * 60 * 1000);
+
+    // Custom 30 minutes break -> 8.5 hours work (8h base + 0.5h OT).
+    const halfHourBreakShift = fn('2026-11-20', '08:00', '17:00', false, false, 30);
+    assert.equal(halfHourBreakShift.isValid, true);
+    assert.equal(halfHourBreakShift.totalBreakMs, 30 * 60 * 1000);
+    assert.equal(halfHourBreakShift.totalDurationMs, 8.5 * 60 * 60 * 1000);
+    assert.equal(halfHourBreakShift.baseDurationMs, 8 * 60 * 60 * 1000);
+    assert.equal(halfHourBreakShift.otDurationMs, 0.5 * 60 * 60 * 1000);
 });

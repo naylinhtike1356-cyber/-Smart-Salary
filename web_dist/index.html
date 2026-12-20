@@ -350,7 +350,8 @@
                     if (this.accessToken !== requestToken || localStorage.getItem('web_user_id') !== requestUserId) {
                         throw new Error('အကောင့်ပြောင်းထားသောကြောင့် Drive ချိတ်ဆက်မှုကို ရပ်ထားပါသည်။');
                     }
-                    const file = (data.files || []).find(item => item.id && (createIfMissing || item.size !== '0'));
+                    const nonEmptyFile = (data.files || []).find(item => item.id && item.size !== '0');
+                    const file = nonEmptyFile || (createIfMissing ? (data.files || []).find(item => item.id) : null);
                     if (file) {
                         onSuccess(file.id);
                     } else {
@@ -430,6 +431,44 @@
                 } else {
                     this.executeRestoreDownload(onSuccess, onError);
                 }
+            },
+
+            downloadIfExists: function(onSuccess, onError) {
+                const expectedUserId = localStorage.getItem('web_user_id');
+                if (!expectedUserId || !this.hasValidToken()) {
+                    onError('Drive token unavailable');
+                    return;
+                }
+                const restoreUserId = expectedUserId;
+                const restoreToken = this.accessToken;
+                const query = encodeURIComponent("name = 'salary_tracker_backup.json' and 'appDataFolder' in parents and trashed = false");
+                fetch(`https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${query}&fields=files(id,name,modifiedTime,size)&orderBy=modifiedTime%20desc&pageSize=100`, {
+                    headers: { 'Authorization': 'Bearer ' + restoreToken }
+                })
+                .then(res => this.checkDriveResponse(res).json())
+                .then(data => {
+                    if (this.accessToken !== restoreToken || localStorage.getItem('web_user_id') !== restoreUserId) {
+                        onError('Account changed');
+                        return;
+                    }
+                    const file = (data.files || []).find(item => item.id && item.size !== '0');
+                    if (!file) {
+                        onSuccess(null);
+                        return;
+                    }
+                    return fetch(`https://www.googleapis.com/drive/v3/files/${file.id}?alt=media`, {
+                        headers: { 'Authorization': 'Bearer ' + restoreToken }
+                    })
+                    .then(res => this.checkDriveResponse(res).text())
+                    .then(text => {
+                        if (localStorage.getItem('web_user_id') !== restoreUserId) {
+                            onError('Account changed');
+                            return;
+                        }
+                        onSuccess(text && text.trim() ? text : null);
+                    });
+                })
+                .catch(err => onError(err.message || 'Auto sync failed'));
             },
             
             executeRestoreDownload: function(onSuccess, onError) {
@@ -600,18 +639,16 @@
                         }
                         return;
                     }
-                    showToast('Google Drive သို့ Backup တင်နေပါသည်...', 'info');
-                    GoogleDriveWebHelper.backup(jsonData, () => {
-                        showToast('Google Drive သို့ Backup တင်ခြင်း အောင်မြင်ပါသည်', 'success');
-                        if (typeof window.onCloudResult === 'function') {
-                            window.onCloudResult(true, 'Backup Success', null);
-                        }
-                    }, (err) => {
-                        showToast(err, 'error');
-                        if (typeof window.onCloudResult === 'function') {
-                            window.onCloudResult(false, err, null);
-                        }
-                    });
+                    if (!GoogleDriveWebHelper.hasValidToken()) {
+                        this.connectDriveSync();
+                        return;
+                    }
+                    showToast('Google Drive နှင့် ပေါင်းစည်းပြီး Backup တင်နေပါသည်...', 'info');
+                    if (typeof window.requestSafeCloudSync === 'function') {
+                        window.requestSafeCloudSync(true);
+                    } else {
+                        this.autoSyncFromCloud();
+                    }
                 },
                 restoreFromCloud: function() {
                     if (localStorage.getItem('web_login_type') !== 'real' ||
@@ -634,6 +671,76 @@
                             window.onCloudResult(false, err, null);
                         }
                     });
+                },
+                autoBackupToCloud: function(jsonData, allowDirectAfterMerge = false) {
+                    if (localStorage.getItem('web_login_type') !== 'real' ||
+                        localStorage.getItem('web_logged_in') !== 'true') {
+                        return;
+                    }
+                    if (!GoogleDriveWebHelper.hasValidToken()) {
+                        if (typeof window.updateDriveSyncBanner === 'function') window.updateDriveSyncBanner(true);
+                        return;
+                    }
+                    // Never blindly overwrite cloud without first downloading and merging remote records.
+                    if (!allowDirectAfterMerge) {
+                        if (typeof window.requestSafeCloudSync === 'function') {
+                            window.requestSafeCloudSync(true);
+                        } else {
+                            this.autoSyncFromCloud();
+                        }
+                        return;
+                    }
+                    GoogleDriveWebHelper.executeBackupUpload(jsonData, () => {
+                        if (typeof window.onCloudResult === 'function') {
+                            window.onCloudResult(true, 'Auto Backup Success', null);
+                        }
+                    }, (err) => {
+                        if (typeof window.updateDriveSyncBanner === 'function' && !GoogleDriveWebHelper.hasValidToken()) {
+                            window.updateDriveSyncBanner(true);
+                        }
+                        console.warn('Web auto backup error:', err);
+                    });
+                },
+                autoSyncFromCloud: function() {
+                    if (localStorage.getItem('web_login_type') !== 'real' ||
+                        localStorage.getItem('web_logged_in') !== 'true') {
+                        if (typeof window.onAutoCloudSyncResult === 'function') window.onAutoCloudSyncResult(false, null);
+                        return;
+                    }
+                    if (!GoogleDriveWebHelper.hasValidToken()) {
+                        if (typeof window.updateDriveSyncBanner === 'function') window.updateDriveSyncBanner(true);
+                        if (typeof window.onAutoCloudSyncResult === 'function') window.onAutoCloudSyncResult(false, null);
+                        return;
+                    }
+                    if (typeof window.updateDriveSyncBanner === 'function') window.updateDriveSyncBanner(false);
+                    GoogleDriveWebHelper.downloadIfExists((data) => {
+                        if (typeof window.onAutoCloudSyncResult === 'function') {
+                            window.onAutoCloudSyncResult(true, data);
+                        }
+                    }, () => {
+                        if (typeof window.updateDriveSyncBanner === 'function' && !GoogleDriveWebHelper.hasValidToken()) {
+                            window.updateDriveSyncBanner(true);
+                        }
+                        if (typeof window.onAutoCloudSyncResult === 'function') {
+                            window.onAutoCloudSyncResult(false, null);
+                        }
+                    });
+                },
+                connectDriveSync: function() {
+                    const expectedUserId = localStorage.getItem('web_user_id');
+                    if (!expectedUserId) return;
+                    GoogleDriveWebHelper.initTokenClient(() => {
+                        if (typeof window.updateDriveSyncBanner === 'function') window.updateDriveSyncBanner(false);
+                        if (typeof window.requestSafeCloudSync === 'function') {
+                            window.requestSafeCloudSync(true);
+                        } else {
+                            window.__autoCloudSyncInFlight = true;
+                            window.__lastWebAutoSyncAt = Date.now();
+                            this.autoSyncFromCloud();
+                        }
+                    }, (err) => {
+                        showToast(err, 'error');
+                    }, expectedUserId);
                 }
             };
         }
@@ -732,6 +839,10 @@
             #payslip-print-btn, #payslip-download-btn, #payslip-share-btn, #close-payslip-modal-btn { display: none !important; }
         }
     </style>
+    <script>
+        window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };
+    </script>
+    <script defer src="/_vercel/insights/script.js"></script>
     </head>
 <body class="bg-slate-100 text-slate-800">
 
@@ -843,6 +954,13 @@
             <i data-lucide="download" class="w-4 h-4"></i>
             <span id="lbl-download-banner-btn">APK ဒေါင်းလုဒ်</span>
         </a>
+    </div>
+    <div id="drive-sync-banner" class="hidden mb-4 p-3.5 bg-amber-50 border border-amber-300 rounded-2xl shadow-sm flex items-center justify-between gap-3">
+        <div class="min-w-0">
+            <p id="drive-sync-banner-title" class="text-xs font-bold text-amber-900">Google Drive Sync ပြန်ချိတ်ရန် လိုအပ်နေပါသည်</p>
+            <p id="drive-sync-banner-desc" class="text-[11px] text-amber-800">Google session သက်တမ်းကုန်ထား၍ Mobile မှ နောက်ဆုံးမှတ်တမ်းများ မဝင်သေးပါ။ နှိပ်ပြီး ဒေတာပေါင်းစည်း (Sync) ယူပါ။</p>
+        </div>
+        <button type="button" id="drive-sync-connect-btn" class="flex-shrink-0 px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shadow-sm">အခု Sync လုပ်မည်</button>
     </div>
 
     <header class="text-center mb-6 relative">
@@ -1500,20 +1618,20 @@
                                 </div>
                             </div>
 
-                                                        <!-- Auto Backup on Save -->
+                            <!-- Auto Backup & Sync Status -->
                             <div id="auto-backup-on-save-container" class="p-3 bg-white rounded-xl border border-slate-200 shadow-sm mb-3">
                                 <label class="flex items-center gap-2.5 cursor-pointer mb-1.5">
                                     <input type="checkbox" id="backup-on-save-enabled" class="rounded border-slate-300 text-blue-600 setting-input w-4 h-4" checked>
-                                    <span id="lbl-auto-backup-on-save" class="text-xs font-semibold text-slate-800">ဒေတာအသစ်ထည့်ပြီးတိုင်း အလိုအလျောက် အရန်သိမ်းမည်</span>
+                                    <span id="lbl-auto-backup-on-save" class="text-xs font-semibold text-slate-800">အလိုအလျောက် သိမ်းဆည်း/Sync စနစ် (Auto-Save & Sync)</span>
                                 </label>
-                                <p id="lbl-auto-backup-on-save-note" class="text-[11px] text-slate-500 leading-normal">အလုပ်မှတ်တမ်းအသစ် ထည့်သွင်း/ပြင်ဆင်ပြီးတိုင်း ဖုန်းတွင်း အရန်သိမ်းပေးပြီး Google Drive ချိတ်ဆက်ထားပါက Cloud သို့ပါ အလိုအလျောက် အရန်သိမ်းပေးပါမည်။</p>
+                                <p id="lbl-auto-backup-on-save-note" class="text-[11px] text-slate-500 leading-normal">ဒေတာအသစ်ထည့်/ပြင်တိုင်း ဤဖုန်း/Browser ထဲတွင် ချက်ချင်းသိမ်းပေးပြီး Gmail ချိတ်ဆက်ထားပါက အကောင့်တူ စက်အားလုံးတွင် အလိုအလျောက် ပေါ်နေပါမည်။</p>
                                 <div id="auto-backup-last-status" class="mt-2 text-[10px] text-emerald-600 font-medium flex items-center gap-1.5">
                                     <i data-lucide="check-circle" class="w-3.5 h-3.5 text-emerald-500"></i>
-                                    <span id="auto-backup-status-text">အရန်သိမ်းဆည်းမှု စနစ် အသင့်ရှိပါသည်</span>
+                                    <span id="auto-backup-status-text">အလိုအလျောက် သိမ်းဆည်းမှု စနစ် အသင့်ရှိပါသည်</span>
                                 </div>
                             </div>
 
-                            <div id="auto-backup-container" class="p-3 bg-white rounded-xl border border-slate-200 shadow-sm">
+                            <div id="auto-backup-container" class="hidden p-3 bg-white rounded-xl border border-slate-200 shadow-sm">
                                 <label class="flex items-center gap-2.5 cursor-pointer mb-2.5">
                                     <input type="checkbox" id="backup-auto-enabled" class="rounded border-slate-300 text-blue-600 setting-input w-4 h-4">
                                     <span id="lbl-auto-backup" class="text-xs font-semibold text-slate-800">Auto Backup - သတ်မှတ်ရက်နှင့်အချိန်တွင် အလိုအလျောက် သိမ်းမည်</span>
@@ -1531,11 +1649,24 @@
                                 <p id="lbl-auto-backup-note" class="text-[10px] text-slate-500 mt-1.5">ဥပမာ: ၃၁ ရက်နေ့ ည ၂၂:၀၀ တွင် auto backup ဖိုင် သိမ်းဆည်းမည် (Android only)</p>
                             </div>
 
-                            <div id="cloud-section-container" class="p-3.5 bg-amber-50/80 rounded-xl border border-amber-200">
-                                <h4 id="lbl-cloud-title" class="text-xs font-bold text-amber-900 mb-2 flex items-center gap-1.5">
-                                    <i data-lucide="cloud" class="w-4 h-4 text-amber-600"></i> <span id="lbl-cloud-title-text">Cloud Backup (Google Drive)</span>
+                            <div id="cloud-section-container" class="p-3.5 bg-emerald-50/70 rounded-xl border border-emerald-200">
+                                <h4 id="lbl-cloud-title" class="text-xs font-bold text-emerald-900 mb-2 flex items-center gap-1.5">
+                                    <i data-lucide="cloud" class="w-4 h-4 text-emerald-600"></i> <span id="lbl-cloud-title-text">ဒေတာ သိမ်းဆည်းမှုနှင့် Sync အခြေအနေ</span>
                                 </h4>
-                                <div id="cloud-buttons-group" class="grid grid-cols-2 gap-2.5">
+                                <div id="cloud-auto-sync-bar" class="hidden flex items-center justify-between gap-2 bg-white/90 border border-emerald-200 rounded-lg px-3 py-2">
+                                    <div class="min-w-0">
+                                        <p class="text-[11px] font-bold text-emerald-800">Gmail Auto-Sync ဖွင့်ထားပါသည်</p>
+                                        <p class="text-[10px] text-slate-500">သက်သက် Backup လုပ်စရာမလိုဘဲ အလိုအလျောက် သိမ်း/ပြပေးနေပါသည်။</p>
+                                    </div>
+                                    <button type="button" id="cloud-sync-now-btn" class="flex-shrink-0 flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold shadow-sm">
+                                        <i data-lucide="refresh-cw" class="w-3 h-3"></i> <span>Sync စစ်မည်</span>
+                                    </button>
+                                </div>
+                                <div id="basic-local-vault-badge" class="hidden bg-white/90 border border-emerald-200 rounded-lg px-3 py-2 mb-2">
+                                    <p class="text-[11px] font-bold text-emerald-800">ဖုန်း/Browser တွင်း အလိုအလျောက် သိမ်းဆည်းနေပါသည်</p>
+                                    <p class="text-[10px] text-slate-600 mt-0.5">Gmail မလိုဘဲ ဤဖုန်းနှင့် ဤ Browser ဖြင့် ပြန်ဖွင့်တိုင်း သိမ်းထားသော ဒေတာများ အလိုအလျောက် ပေါ်နေပါမည်။</p>
+                                </div>
+                                <div id="cloud-buttons-group" class="hidden grid grid-cols-2 gap-2.5">
                                     <button id="cloud-backup-btn" class="flex items-center justify-center gap-1.5 w-full bg-amber-600 hover:bg-amber-500 text-white font-bold py-2 px-3 rounded-lg btn-glow text-xs shadow-sm">
                                         <i data-lucide="cloud-upload" class="w-3.5 h-3.5"></i> <span id="cloud-backup-btn-text">Drive သို့ သိမ်းမည်</span>
                                     </button>
@@ -1545,11 +1676,11 @@
                                 </div>
                                 <div id="upgrade-to-full-container" class="hidden py-1">
                                     <button id="upgrade-to-full-btn" class="flex items-center justify-center gap-2 w-full bg-blue-600 hover:bg-blue-500 text-white font-bold py-2.5 px-4 rounded-lg btn-glow text-xs shadow-md">
-                                        <i data-lucide="user-plus" class="w-4 h-4"></i> <span id="upgrade-btn-text">Email ဖြင့်ချိတ်ဆက်ရန်</span>
+                                        <i data-lucide="user-plus" class="w-4 h-4"></i> <span id="upgrade-btn-text">Email ဖြင့်ချိတ်ဆက်ရန် (စက်အများကြီး Sync ရန်)</span>
                                     </button>
-                                    <p id="upgrade-desc-text" class="text-[10px] text-blue-600 mt-1.5 font-medium">Email ဖြင့်ချိတ်ဆက်မှသာ Cloud Backup သုံးနိုင်ပါမည်</p>
+                                    <p id="upgrade-desc-text" class="text-[10px] text-blue-600 mt-1.5 font-medium">ဖုန်းအသစ်/Web ပါ ဒေတာတူချင်မှသာ Email ချိတ်ဆက်ရန် လိုပါသည်</p>
                                 </div>
-                                <p id="cloud-status-text" class="text-[10px] text-amber-700 mt-2">Personal Google Drive (App Data) ထဲသို့ သိမ်းဆည်းမည်</p>
+                                <p id="cloud-status-text" class="text-[10px] text-emerald-700 mt-2">Gmail ဖြင့် ချိတ်ဆက်ထားပြီး အလိုအလျောက် Cloud Sync လုပ်ဆောင်နေပါသည်</p>
                             </div>
                             <select id="auto-backup-frequency" class="hidden"><option value="monthly">Monthly</option></select>
                         </div>
@@ -3987,43 +4118,173 @@
             localStorage.removeItem(LEGACY_STATE_STORAGE_KEY);
         };
 
+        const LocalDeviceVault = (() => {
+            const DB_NAME = 'SmartSalaryLocalVault';
+            const STORE_NAME = 'states';
+            let persistenceRequested = false;
+
+            const requestPersistence = () => {
+                if (persistenceRequested) return;
+                persistenceRequested = true;
+                try {
+                    if (typeof navigator !== 'undefined' && navigator.storage && typeof navigator.storage.persist === 'function') {
+                        navigator.storage.persist().catch(() => {});
+                    }
+                } catch (_) {}
+            };
+
+            const openDb = () => new Promise((resolve) => {
+                if (typeof indexedDB === 'undefined') { resolve(null); return; }
+                try {
+                    const req = indexedDB.open(DB_NAME, 1);
+                    req.onupgradeneeded = () => {
+                        const db = req.result;
+                        if (!db.objectStoreNames.contains(STORE_NAME)) {
+                            db.createObjectStore(STORE_NAME, { keyPath: 'key' });
+                        }
+                    };
+                    req.onsuccess = () => resolve(req.result);
+                    req.onerror = () => resolve(null);
+                } catch (_) { resolve(null); }
+            });
+
+            let writeTimer = null;
+            const writeNow = async (key, json, entryMode) => {
+                requestPersistence();
+                try {
+                    const db = await openDb();
+                    if (!db) return;
+                    await new Promise((resolve) => {
+                        const tx = db.transaction(STORE_NAME, 'readwrite');
+                        tx.objectStore(STORE_NAME).put({ key, json, entryMode: entryMode || 'BASIC', savedAt: Date.now() });
+                        tx.oncomplete = () => resolve();
+                        tx.onerror = () => resolve();
+                    });
+                    db.close();
+                } catch (_) {}
+            };
+
+            const write = (key, json, entryMode) => {
+                requestPersistence();
+                if (typeof indexedDB === 'undefined') return;
+                if (typeof setTimeout === 'function') {
+                    if (writeTimer && typeof clearTimeout === 'function') clearTimeout(writeTimer);
+                    writeTimer = setTimeout(() => { writeNow(key, json, entryMode); }, 400);
+                } else {
+                    writeNow(key, json, entryMode);
+                }
+            };
+
+            const read = async (key) => {
+                try {
+                    const db = await openDb();
+                    if (!db) return null;
+                    const record = await new Promise((resolve) => {
+                        const tx = db.transaction(STORE_NAME, 'readonly');
+                        const req = tx.objectStore(STORE_NAME).get(key);
+                        req.onsuccess = () => resolve(req.result || null);
+                        req.onerror = () => resolve(null);
+                    });
+                    db.close();
+                    return record;
+                } catch (_) { return null; }
+            };
+
+            return { requestPersistence, write, read };
+        })();
+
+        let autoCloudBackupDebounceTimer = null;
+        let __suppressNextCloudBackup = false;
         const saveState = () => {
+            const scheduleCloudBackup = (typeof __suppressNextCloudBackup === 'boolean' && __suppressNextCloudBackup) ? false : true;
+            if (typeof __suppressNextCloudBackup === 'boolean') __suppressNextCloudBackup = false;
             if (loadedStateStorageKey !== null && getStateStorageKey() !== loadedStateStorageKey) {
                 location.reload();
                 return false;
             }
-            localStorage.setItem(getStateStorageKey(), JSON.stringify(state));
-            
-        let autoCloudBackupDebounceTimer = null;
-        const triggerDebouncedAutoBackup = () => {
-            if (state.settings && state.settings.backup_on_save_enabled === false) return;
-            const statusEl = (typeof getElement === 'function') ? getElement('auto-backup-status-text') : null;
-            if (statusEl) statusEl.textContent = 'ဖုန်းတွင်း အလိုအလျောက် အရန်သိမ်းဆည်းပြီးပါသည်';
-
-            if (window.AndroidBridge && typeof window.AndroidBridge.isLoggedIn === 'function' && window.AndroidBridge.isLoggedIn()) {
-                if (autoCloudBackupDebounceTimer) clearTimeout(autoCloudBackupDebounceTimer);
-                autoCloudBackupDebounceTimer = setTimeout(() => {
-                    try {
-                        const jsonStr = JSON.stringify(state);
-                        if (typeof window.AndroidBridge.backupToCloud === 'function') {
-                            window.AndroidBridge.backupToCloud(jsonStr);
+            if (scheduleCloudBackup) {
+                state.settings = state.settings || {};
+                state.settings.lastModified = Date.now();
+                if (state.settings.deletedDates && Array.isArray(state.timeData)) {
+                    for (const entry of state.timeData) {
+                        if (entry && entry.date && entry.type !== 'bonus' && entry.type !== 'other_allowance' && state.settings.deletedDates[entry.date]) {
+                            delete state.settings.deletedDates[entry.date];
                         }
-                    } catch (e) {
-                        console.warn('Auto cloud backup error:', e);
                     }
-                }, 3500);
+                }
             }
-        };
+            const storageKey = getStateStorageKey();
+            const jsonStr = JSON.stringify(state);
+            localStorage.setItem(storageKey, jsonStr);
+            if (typeof LocalDeviceVault !== 'undefined') {
+                const mode = window.AndroidBridge?.getEntryMode?.() || localStorage.getItem('web_entry_mode') || 'BASIC';
+                LocalDeviceVault.write(storageKey, jsonStr, mode);
+            }
 
             if (window.AndroidBridge && typeof window.AndroidBridge.storeBackupCopy === 'function') {
-                window.AndroidBridge.storeBackupCopy(JSON.stringify(state));
+                window.AndroidBridge.storeBackupCopy(jsonStr);
             }
-            triggerDebouncedAutoBackup();
+            const triggerDebouncedAutoBackup = () => {
+                if (state.settings && state.settings.backup_on_save_enabled === false) return;
+                const statusEl = (typeof getElement === 'function') ? getElement('auto-backup-status-text') : null;
+                const isLoggedIn = Boolean(window.AndroidBridge && typeof window.AndroidBridge.isLoggedIn === 'function' && window.AndroidBridge.isLoggedIn());
+                const isWeb = Boolean(window.AndroidBridge && window.AndroidBridge.isWebMock === true);
+                const hasDriveToken = !isWeb || (typeof GoogleDriveWebHelper !== 'undefined' && GoogleDriveWebHelper.hasValidToken());
+
+                if (isLoggedIn) {
+                    try { localStorage.setItem(storageKey + ':pendingCloudSync', String(Date.now())); } catch (_) {}
+                }
+
+                if (statusEl) {
+                    statusEl.textContent = (isLoggedIn && !hasDriveToken)
+                        ? 'Browser ထဲတွင် သိမ်းပြီးပါပြီ — Google Drive သို့ မတင်ရသေးပါ (Sync နှိပ်ပါ)'
+                        : 'ဤဖုန်း/Browser ထဲတွင် အလိုအလျောက် သိမ်းဆည်းပြီးပါပြီ';
+                }
+
+                if (isLoggedIn) {
+                    if (!hasDriveToken) {
+                        if (typeof window.updateDriveSyncBanner === 'function') window.updateDriveSyncBanner(true);
+                        return;
+                    }
+                    if (typeof autoCloudBackupDebounceTimer !== 'undefined' && autoCloudBackupDebounceTimer) clearTimeout(autoCloudBackupDebounceTimer);
+                    autoCloudBackupDebounceTimer = setTimeout(() => {
+                        try {
+                            // Always download & merge with Drive before uploading so stale devices never overwrite newer days.
+                            if (typeof window.requestSafeCloudSync === 'function') {
+                                window.requestSafeCloudSync(true);
+                            } else if (typeof window.AndroidBridge.autoSyncFromCloud === 'function') {
+                                window.AndroidBridge.autoSyncFromCloud();
+                            } else if (typeof window.AndroidBridge.autoBackupToCloud === 'function') {
+                                window.AndroidBridge.autoBackupToCloud(JSON.stringify(state));
+                            }
+                        } catch (e) {
+                            console.warn('Auto cloud backup error:', e);
+                        }
+                    }, 800);
+                }
+            };
+            if (scheduleCloudBackup) {
+                triggerDebouncedAutoBackup();
+            }
+            return true;
         };
         const loadState = () => {
             loadedStateStorageKey = getStateStorageKey();
             migrateLegacyWebState();
-            const stateString = localStorage.getItem(getStateStorageKey());
+            let stateString = localStorage.getItem(getStateStorageKey());
+            if ((!stateString || !stateString.includes('"timeData":[{')) &&
+                window.AndroidBridge && typeof window.AndroidBridge.readLocalBackupCopy === 'function') {
+                try {
+                    const nativeBackup = window.AndroidBridge.readLocalBackupCopy();
+                    if (nativeBackup && nativeBackup.trim()) {
+                        const parsedNative = JSON.parse(nativeBackup);
+                        if (parsedNative && Array.isArray(parsedNative.timeData) && parsedNative.timeData.length > 0) {
+                            localStorage.setItem(getStateStorageKey(), nativeBackup);
+                            stateString = nativeBackup;
+                        }
+                    }
+                } catch (_) {}
+            }
             if (stateString) {
                  try {
                     const loadedState = JSON.parse(stateString);
@@ -4428,7 +4689,7 @@
         window.calculatePay = calculatePay;
 
         // Fix 6: Recompute every stored record's pay from duration using correct legal rate for its date
-        const recomputeAllStoredRecords = () => {
+        const recomputeAllStoredRecords = (allowCloudBackup = false) => {
             if (!state.timeData || !Array.isArray(state.timeData)) return;
             const recomputableTypes = [
                 'regular_base', 'regular_ot', 'night_allowance',
@@ -4458,6 +4719,7 @@
 
             if (changedCount > 0) {
                 console.log(`Recomputed ${changedCount} stored records at current legal wage rates`);
+                if (!allowCloudBackup) __suppressNextCloudBackup = true;
                 saveState();
             }
         };
@@ -7106,13 +7368,311 @@
                     }
                 } else {
                     // This is a backup result
-                    showToast('Cloud Backup အောင်မြင်ပါသည်။');
+                    try {
+                        const key = getStateStorageKey();
+                        localStorage.removeItem(key + ':pendingCloudSync');
+                        localStorage.setItem(key + ':lastCloudSyncAt', String(Date.now()));
+                    } catch (_) {}
+                    if (message !== 'Auto Backup Success') {
+                        showToast('Cloud Backup အောင်မြင်ပါသည်။');
+                    } else {
+                        const autoStatus = getElement('auto-backup-status-text');
+                        if (autoStatus) autoStatus.textContent = 'Google Drive သို့ အလိုအလျောက် သိမ်းဆည်းပြီးပါပြီ';
+                    }
                     state.settings.lastBackupDate = new Date().toISOString();
+                    __suppressNextCloudBackup = true;
                     saveState();
+                    if (typeof window.updateDriveSyncBanner === 'function') window.updateDriveSyncBanner(false);
                 }
             } else {
                 if (status) status.textContent = message;
                 showToast('Cloud Error: '+ message, 'error');
+            }
+        };
+
+        const getEffectiveSyncTimestamp = (obj) => {
+            if (!obj || typeof obj !== 'object') return 0;
+            const lm = Number(obj.settings?.lastModified || 0);
+            const lb = Date.parse(obj.settings?.lastBackupDate || '') || 0;
+            return Math.max(Number.isFinite(lm) ? lm : 0, Number.isFinite(lb) ? lb : 0);
+        };
+
+        const NON_WORK_SYNC_TYPES = new Set(['bonus', 'other_allowance']);
+        const syncEntrySignature = (e) => `${e.date}|${e.type || ''}|${e.start || e.startTime || ''}|${e.end || e.endTime || ''}|${Number(e.durationMs || 0)}|${Math.round(Number(e.pay || 0))}|${e.customBreakMinutes ?? ''}|${e.note || ''}`;
+        const canonicalSyncKey = (obj) => JSON.stringify({
+            t: (Array.isArray(obj?.timeData) ? obj.timeData : []).map(syncEntrySignature).sort(),
+            m: (Array.isArray(obj?.monthlyExtras) ? obj.monthlyExtras : []).filter(x => x && x.month).map(x => `${x.month}:${JSON.stringify(x)}`).sort()
+        });
+        const verifyNoAccidentalDataLoss = (cloudObj, mergedObj) => {
+            const mergedDates = new Set(
+                (Array.isArray(mergedObj?.timeData) ? mergedObj.timeData : [])
+                    .filter(e => e && typeof e.date === 'string' && !NON_WORK_SYNC_TYPES.has(e.type))
+                    .map(e => e.date)
+            );
+            const deletedDates = mergedObj?.settings?.deletedDates || {};
+            const dropped = [];
+            for (const item of (Array.isArray(cloudObj?.timeData) ? cloudObj.timeData : [])) {
+                if (!item || typeof item.date !== 'string' || NON_WORK_SYNC_TYPES.has(item.type)) continue;
+                if (!mergedDates.has(item.date) && !(Number(deletedDates[item.date] || 0) > 0)) {
+                    dropped.push(item.date);
+                }
+            }
+            return { ok: dropped.length === 0, droppedDates: Array.from(new Set(dropped)).sort() };
+        };
+
+        const mergeSyncStates = (localObj, incomingObj) => {
+            const localTs = getEffectiveSyncTimestamp(localObj);
+            const incomingTs = getEffectiveSyncTimestamp(incomingObj);
+            const incomingIsNewer = incomingTs > localTs;
+
+            const mergedDeleted = {};
+            const allDelDates = new Set([
+                ...Object.keys(localObj?.settings?.deletedDates || {}),
+                ...Object.keys(incomingObj?.settings?.deletedDates || {})
+            ]);
+            for (const d of allDelDates) {
+                const a = Number(localObj?.settings?.deletedDates?.[d] || 0);
+                const b = Number(incomingObj?.settings?.deletedDates?.[d] || 0);
+                const maxDel = Math.max(a, b);
+                if (maxDel > 0) mergedDeleted[d] = maxDel;
+            }
+
+            const groupByDate = (arr) => {
+                const work = new Map();
+                const extras = new Map();
+                for (const item of (Array.isArray(arr) ? arr : [])) {
+                    if (!item || typeof item.date !== 'string') continue;
+                    const target = NON_WORK_SYNC_TYPES.has(item.type) ? extras : work;
+                    if (!target.has(item.date)) target.set(item.date, []);
+                    target.get(item.date).push(item);
+                }
+                return { work, extras };
+            };
+
+            const localG = groupByDate(localObj?.timeData);
+            const incomingG = groupByDate(incomingObj?.timeData);
+            const allDates = new Set([...localG.work.keys(), ...incomingG.work.keys(), ...localG.extras.keys(), ...incomingG.extras.keys()]);
+            const mergedTimeData = [];
+
+            for (const date of Array.from(allDates).sort()) {
+                const localWork = localG.work.get(date) || [];
+                const incWork = incomingG.work.get(date) || [];
+
+                if (localWork.length && incWork.length) {
+                    mergedTimeData.push(...(incomingIsNewer ? incWork : localWork));
+                    delete mergedDeleted[date];
+                } else if (localWork.length) {
+                    const incDeletedAt = Number(incomingObj?.settings?.deletedDates?.[date] || 0);
+                    if (!(incDeletedAt > 0 && incDeletedAt > localTs)) {
+                        mergedTimeData.push(...localWork);
+                        delete mergedDeleted[date];
+                    }
+                } else if (incWork.length) {
+                    const locDeletedAt = Number(localObj?.settings?.deletedDates?.[date] || 0);
+                    if (!(locDeletedAt > 0 && locDeletedAt > incomingTs)) {
+                        mergedTimeData.push(...incWork);
+                        delete mergedDeleted[date];
+                    }
+                }
+
+                const seenSig = new Set();
+                const orderedExtras = incomingIsNewer
+                    ? [...(incomingG.extras.get(date) || []), ...(localG.extras.get(date) || [])]
+                    : [...(localG.extras.get(date) || []), ...(incomingG.extras.get(date) || [])];
+                for (const ex of orderedExtras) {
+                    const sig = syncEntrySignature(ex);
+                    if (!seenSig.has(sig)) {
+                        seenSig.add(sig);
+                        mergedTimeData.push(ex);
+                    }
+                }
+            }
+
+            const extrasMap = new Map();
+            const firstExtras = incomingIsNewer ? (localObj?.monthlyExtras || []) : (incomingObj?.monthlyExtras || []);
+            const secondExtras = incomingIsNewer ? (incomingObj?.monthlyExtras || []) : (localObj?.monthlyExtras || []);
+            for (const m of firstExtras) { if (m && m.month) extrasMap.set(m.month, { ...m }); }
+            for (const m of secondExtras) { if (m && m.month) extrasMap.set(m.month, { ...(extrasMap.get(m.month) || {}), ...m }); }
+
+            const baseSettings = incomingIsNewer
+                ? { ...(localObj?.settings || {}), ...(incomingObj?.settings || {}) }
+                : { ...(incomingObj?.settings || {}), ...(localObj?.settings || {}) };
+            baseSettings.deletedDates = mergedDeleted;
+            baseSettings.lastModified = Math.max(localTs, incomingTs);
+
+            return {
+                timeData: mergedTimeData,
+                monthlyExtras: Array.from(extrasMap.values()),
+                settings: baseSettings
+            };
+        };
+
+        const applyMergedSyncState = (merged, shouldUploadAfter = false) => {
+            const key = getStateStorageKey();
+            const prevCount = Array.isArray(state.timeData) ? state.timeData.length : 0;
+            const prevDate = new Date(state.currentDate);
+            const prevYear = state.viewingYear;
+            localStorage.setItem(key, JSON.stringify(merged));
+            loadState();
+            recomputeAllStoredRecords();
+            if (prevCount === 0 && state.timeData.length > 0) {
+                const dates = state.timeData.map(e => e.date).sort();
+                const currentMonth = toYyyyMmDd(state.currentDate).slice(0, 7);
+                if (dates.length && !dates.some(d => d.startsWith(currentMonth))) {
+                    state.currentDate = new Date(dates[dates.length - 1] + 'T12:00:00');
+                    state.viewingYear = state.currentDate.getFullYear();
+                }
+            } else if (prevCount > 0 && !isNaN(prevDate.getTime())) {
+                state.currentDate = prevDate;
+                state.viewingYear = prevYear;
+            }
+            const jsonStr = JSON.stringify(state);
+            localStorage.setItem(key, jsonStr);
+            window.AndroidBridge?.storeBackupCopy?.(jsonStr);
+            if (typeof LocalDeviceVault !== 'undefined') {
+                LocalDeviceVault.write(key, jsonStr, window.AndroidBridge?.getEntryMode?.() || localStorage.getItem('web_entry_mode') || 'BASIC');
+            }
+            render();
+            if (shouldUploadAfter && state.settings?.backup_on_save_enabled !== false && window.AndroidBridge?.isLoggedIn?.()) {
+                if (typeof window.AndroidBridge.autoBackupToCloud === 'function') window.AndroidBridge.autoBackupToCloud(jsonStr, true);
+                else window.AndroidBridge.backupToCloud?.(jsonStr);
+            }
+            return state.timeData.length;
+        };
+
+        window.__autoCloudSyncInFlight = false;
+        window.__autoCloudSyncWatchdog = null;
+        window.__lastWebAutoSyncAt = 0;
+        window.requestSafeCloudSync = (force = false) => {
+            if (!window.AndroidBridge?.isLoggedIn?.()) return false;
+            const now = Date.now();
+            if (window.__autoCloudSyncInFlight) return false;
+            if (!force && now - (window.__lastWebAutoSyncAt || 0) < 15000) return false;
+            if (typeof window.AndroidBridge.autoSyncFromCloud !== 'function') return false;
+            window.__autoCloudSyncInFlight = true;
+            window.__lastWebAutoSyncAt = now;
+            if (window.__autoCloudSyncWatchdog) clearTimeout(window.__autoCloudSyncWatchdog);
+            window.__autoCloudSyncWatchdog = setTimeout(() => {
+                window.__autoCloudSyncInFlight = false;
+            }, 30000);
+            window.AndroidBridge.autoSyncFromCloud();
+            return true;
+        };
+        window.updateDriveSyncBanner = (show) => {
+            const banner = getElement('drive-sync-banner');
+            const titleEl = getElement('drive-sync-banner-title');
+            const descEl = getElement('drive-sync-banner-desc');
+            const cloudStatusEl = getElement('cloud-status-text');
+            const autoStatusEl = getElement('auto-backup-status-text');
+            const isWeb = window.AndroidBridge && window.AndroidBridge.isWebMock === true;
+            const loggedIn = Boolean(window.AndroidBridge?.isLoggedIn?.());
+            const storageKey = (typeof getStateStorageKey === 'function') ? getStateStorageKey() : '';
+            const hasPending = Boolean(storageKey && localStorage.getItem(storageKey + ':pendingCloudSync'));
+            const lastSyncMs = Number(storageKey ? localStorage.getItem(storageKey + ':lastCloudSyncAt') : 0);
+            const lastSyncText = (Number.isFinite(lastSyncMs) && lastSyncMs > 0) ? ` (နောက်ဆုံး Sync: ${new Date(lastSyncMs).toLocaleString()})` : '';
+
+            if (show && isWeb && loggedIn) {
+                if (banner) banner.classList.remove('hidden');
+                if (titleEl) {
+                    titleEl.textContent = hasPending
+                        ? 'Google Drive သို့ မတင်ရသေးသော မှတ်တမ်းရှိနေပါသည်'
+                        : 'Google Drive Sync ပြန်ချိတ်ရန် လိုအပ်နေပါသည်';
+                }
+                if (descEl) {
+                    descEl.textContent = hasPending
+                        ? 'Browser ထဲမှ အပြောင်းအလဲအသစ်များ Cloud သို့ မတင်ရသေးပါ။ နှိပ်ပြီး Mobile နှင့် ပေါင်းစည်း (Sync) လုပ်ပါ။'
+                        : `Google session သက်တမ်းကုန်ထား၍ Mobile မှ နောက်ဆုံးမှတ်တမ်းများ မဝင်သေးပါ${lastSyncText}။ နှိပ်ပြီး ဆွဲယူပါ။`;
+                }
+                if (cloudStatusEl) {
+                    cloudStatusEl.textContent = 'Google Drive session သက်တမ်းကုန်ထားပါသည် — Mobile ဒေတာများဝင်ရန် "အခု Sync လုပ်မည်" ကို နှိပ်ပါ';
+                }
+                if (autoStatusEl) {
+                    autoStatusEl.textContent = hasPending
+                        ? 'Google Drive သို့ မတင်ရသေးသော မှတ်တမ်းရှိသည် — Sync နှိပ်ပါ'
+                        : `Google Drive Sync ရပ်ထားသည် (Session သက်တမ်းကုန်)${lastSyncText}`;
+                }
+            } else {
+                if (banner) banner.classList.add('hidden');
+                if (isWeb && loggedIn && cloudStatusEl) {
+                    cloudStatusEl.textContent = `Gmail ဖြင့် ချိတ်ဆက်ထားပြီး အလိုအလျောက် Cloud Sync လုပ်ဆောင်နေပါသည်${lastSyncText}`;
+                }
+            }
+        };
+        window.onAutoCloudSyncResult = (success, data) => {
+            window.__autoCloudSyncInFlight = false;
+            if (window.__autoCloudSyncWatchdog) {
+                clearTimeout(window.__autoCloudSyncWatchdog);
+                window.__autoCloudSyncWatchdog = null;
+            }
+            if (!success) {
+                if (typeof GoogleDriveWebHelper !== 'undefined' && !GoogleDriveWebHelper.hasValidToken()) {
+                    window.updateDriveSyncBanner(true);
+                }
+                return;
+            }
+            const bridge = window.AndroidBridge;
+            if (!bridge?.isLoggedIn?.()) return;
+            const storageKey = getStateStorageKey();
+            if (!data) {
+                if (state.timeData && state.timeData.length > 0 && state.settings?.backup_on_save_enabled !== false) {
+                    const json = JSON.stringify(state);
+                    if (typeof bridge.autoBackupToCloud === 'function') bridge.autoBackupToCloud(json, true);
+                    else bridge.backupToCloud?.(json);
+                }
+                return;
+            }
+            try {
+                const parsedCloud = robustParseAndNormalize(data);
+                const merged = mergeSyncStates(state, parsedCloud);
+                const lossCheck = verifyNoAccidentalDataLoss(parsedCloud, merged);
+                if (!lossCheck.ok) {
+                    console.error('Blocked cloud upload to prevent accidental data loss:', lossCheck.droppedDates);
+                    showToast('Cloud ဒေတာ ကာကွယ်ရန် အလိုအလျောက် Upload ကို ရပ်ထားပါသည်။', 'error');
+                    return;
+                }
+                const localKeyBefore = canonicalSyncKey(state);
+                const cloudKeyBefore = canonicalSyncKey(parsedCloud);
+                const mergedKey = canonicalSyncKey(merged);
+
+                const localChanged = mergedKey !== localKeyBefore;
+                const cloudNeedsUpdate = mergedKey !== cloudKeyBefore;
+                const autoStatus = getElement('auto-backup-status-text');
+
+                if (localChanged) {
+                    if (autoCloudBackupDebounceTimer) clearTimeout(autoCloudBackupDebounceTimer);
+                    if (cloudNeedsUpdate) merged.settings.lastModified = Math.max(merged.settings.lastModified || 0, Date.now());
+                    const count = applyMergedSyncState(merged, cloudNeedsUpdate);
+                    if (!cloudNeedsUpdate) {
+                        try {
+                            localStorage.removeItem(storageKey + ':pendingCloudSync');
+                            localStorage.setItem(storageKey + ':lastCloudSyncAt', String(Date.now()));
+                        } catch (_) {}
+                    }
+                    if (autoStatus) autoStatus.textContent = `Google Drive နှင့် မှတ်တမ်း ${count} ခု Sync လုပ်ပြီးပါပြီ`;
+                    showToast(`Cloud နှင့် ဒေတာ (${count} ခု) အလိုအလျောက် Sync လုပ်ပြီးပါပြီ`);
+                } else if (cloudNeedsUpdate && state.timeData.length > 0 && state.settings?.backup_on_save_enabled !== false) {
+                    merged.settings.lastModified = Math.max(getEffectiveSyncTimestamp(state), getEffectiveSyncTimestamp(parsedCloud), Date.now());
+                    const json = JSON.stringify(merged);
+                    localStorage.setItem(storageKey, json);
+                    if (typeof bridge.autoBackupToCloud === 'function') bridge.autoBackupToCloud(json, true);
+                    else bridge.backupToCloud?.(json);
+                    if (autoStatus) autoStatus.textContent = `နောက်ဆုံးမှတ်တမ်း ${merged.timeData.length} ခုကို Google Drive သို့ Sync တင်နေပါသည်`;
+                } else {
+                    try {
+                        localStorage.removeItem(storageKey + ':pendingCloudSync');
+                        localStorage.setItem(storageKey + ':lastCloudSyncAt', String(Date.now()));
+                    } catch (_) {}
+                    const maxTs = Math.max(getEffectiveSyncTimestamp(state), getEffectiveSyncTimestamp(parsedCloud));
+                    if (maxTs > Number(state.settings?.lastModified || 0)) {
+                        state.settings.lastModified = maxTs;
+                        __suppressNextCloudBackup = true;
+                        saveState();
+                    }
+                    if (autoStatus) autoStatus.textContent = `Google Drive နှင့် ဒေတာတူညီပြီးသား ဖြစ်ပါသည် (${state.timeData.length} ခု)`;
+                    window.updateDriveSyncBanner(false);
+                }
+            } catch (e) {
+                console.warn('Auto cloud sync skipped:', e);
             }
         };
 
@@ -7688,7 +8248,18 @@
                 return; // Not in Android environment or bridge not ready
             }
 
-            const entryMode = window.AndroidBridge.getEntryMode();
+            let entryMode = window.AndroidBridge.getEntryMode();
+
+            if (entryMode === 'NONE' && !window.AndroidBridge.isLoggedIn?.()) {
+                try {
+                    const savedBasicRaw = localStorage.getItem(BASIC_STATE_STORAGE_KEY);
+                    const savedBasic = savedBasicRaw ? JSON.parse(savedBasicRaw) : null;
+                    if (savedBasic && Array.isArray(savedBasic.timeData) && savedBasic.timeData.length > 0) {
+                        window.AndroidBridge.setEntryMode('BASIC');
+                        entryMode = 'BASIC';
+                    }
+                } catch (_) {}
+            }
 
             if (entryMode === 'NONE') {
                 selectionOverlay.classList.remove('hidden');
@@ -7729,8 +8300,12 @@
             getElement('account-sign-in-card').classList.remove('hidden');
             getElement('user-profile-section').classList.add('hidden');
             getElement('cloud-buttons-group').classList.add('hidden');
+            getElement('cloud-auto-sync-bar')?.classList.add('hidden');
+            getElement('basic-local-vault-badge')?.classList.remove('hidden');
             getElement('upgrade-to-full-container').classList.remove('hidden');
-            getElement('cloud-status-text').textContent = 'Basic Mode: ဤ browser/device ထဲတွင်သာ သိမ်းထားပါသည်';
+            getElement('cloud-status-text').textContent = 'Basic Mode: ဤဖုန်း/Browser ထဲတွင် အလိုအလျောက် သိမ်းထားပြီး ပြန်ဖွင့်တိုင်း အော်တိုပေါ်ပါမည်';
+            const autoStatusEl = getElement('auto-backup-status-text');
+            if (autoStatusEl) autoStatusEl.textContent = 'ဤဖုန်း/Browser ထဲတွင် ဒေတာများ အလိုအလျောက် သိမ်းဆည်းထားပါသည်';
             
             // Allow FAB, reminders and default times even in Basic Mode (runs offline)
             getElement('fab-today-btn').classList.remove('hidden');
@@ -7742,22 +8317,82 @@
         const applyFullModeUI = () => {
             getElement('account-sign-in-card').classList.add('hidden');
             getElement('user-profile-section').classList.remove('hidden');
-            getElement('cloud-buttons-group').classList.remove('hidden');
+            getElement('cloud-buttons-group').classList.add('hidden');
+            getElement('cloud-auto-sync-bar')?.classList.remove('hidden');
+            getElement('basic-local-vault-badge')?.classList.add('hidden');
             getElement('upgrade-to-full-container').classList.add('hidden');
-            getElement('cloud-status-text').textContent = 'Personal Google Drive (App Data) ထဲသို့ သိမ်းဆည်းမည်';
+            const isWeb = Boolean(window.AndroidBridge && window.AndroidBridge.isWebMock === true);
+            const hasDriveToken = !isWeb || (typeof GoogleDriveWebHelper !== 'undefined' && GoogleDriveWebHelper.hasValidToken());
+            getElement('cloud-status-text').textContent = hasDriveToken
+                ? 'Gmail ဖြင့် ချိတ်ဆက်ထားပြီး အလိုအလျောက် Cloud Sync လုပ်ဆောင်နေပါသည်'
+                : 'Google Drive session သက်တမ်းကုန်ထားပါသည် — Mobile ဒေတာများဝင်ရန် "အခု Sync လုပ်မည်" ကို နှိပ်ပါ';
             
-            // Show features for Full Mode
+            // Show features for Full Mode (keep old scheduled backup UI hidden since Auto-Sync is live)
             getElement('fab-today-btn').classList.remove('hidden');
             getElement('default-times-container').classList.remove('hidden');
             getElement('daily-reminder-container').classList.remove('hidden');
-            getElement('auto-backup-container').classList.remove('hidden');
+            getElement('auto-backup-container').classList.add('hidden');
             
             // Update user info
             getElement('user-display-name').textContent = window.AndroidBridge.getUserDisplayName() || 'User';
             getElement('user-email').textContent = window.AndroidBridge.getUserEmail();
             const initial = (window.AndroidBridge.getUserDisplayName() || 'U').charAt(0).toUpperCase();
             getElement('user-initial').textContent = initial;
+
+            if (typeof window.requestSafeCloudSync === 'function') {
+                window.requestSafeCloudSync(true);
+            } else if (!window.__autoCloudSyncInFlight && typeof window.AndroidBridge.autoSyncFromCloud === 'function') {
+                window.__autoCloudSyncInFlight = true;
+                window.__lastWebAutoSyncAt = Date.now();
+                window.AndroidBridge.autoSyncFromCloud();
+            }
         };
+
+        const cloudSyncNowBtn = getElement('cloud-sync-now-btn');
+        if (cloudSyncNowBtn && typeof cloudSyncNowBtn.addEventListener === 'function') {
+            cloudSyncNowBtn.addEventListener('click', () => {
+                const isWeb = window.AndroidBridge && window.AndroidBridge.isWebMock === true;
+                if (isWeb && typeof GoogleDriveWebHelper !== 'undefined' && !GoogleDriveWebHelper.hasValidToken()) {
+                    window.AndroidBridge?.connectDriveSync?.();
+                    return;
+                }
+                if (typeof window.requestSafeCloudSync === 'function') {
+                    showToast('Google Drive နှင့် Sync စစ်ဆေးနေပါသည်...', 'info');
+                    window.requestSafeCloudSync(true);
+                } else if (typeof window.AndroidBridge?.autoSyncFromCloud === 'function') {
+                    window.__autoCloudSyncInFlight = true;
+                    window.__lastWebAutoSyncAt = Date.now();
+                    showToast('Google Drive နှင့် Sync စစ်ဆေးနေပါသည်...', 'info');
+                    window.AndroidBridge.autoSyncFromCloud();
+                }
+            });
+        }
+
+        const driveSyncConnectBtn = getElement('drive-sync-connect-btn');
+        if (driveSyncConnectBtn && typeof driveSyncConnectBtn.addEventListener === 'function') {
+            driveSyncConnectBtn.addEventListener('click', () => {
+                window.AndroidBridge?.connectDriveSync?.();
+            });
+        }
+
+        const triggerWebAutoSyncOnFocus = () => {
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+            if (!window.AndroidBridge?.isLoggedIn?.()) return;
+            if (typeof window.requestSafeCloudSync === 'function') {
+                window.requestSafeCloudSync(false);
+            }
+        };
+        if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+            document.addEventListener('visibilitychange', triggerWebAutoSyncOnFocus);
+        }
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+            window.addEventListener('focus', triggerWebAutoSyncOnFocus);
+            window.addEventListener('online', () => {
+                if (window.AndroidBridge?.isLoggedIn?.() && typeof window.requestSafeCloudSync === 'function') {
+                    window.requestSafeCloudSync(true);
+                }
+            });
+        }
 
         getElement('select-full-mode-btn').addEventListener('click', () => {
             if (window.AndroidBridge) {
@@ -7901,6 +8536,12 @@
             } else {
                 state.timeData = state.timeData.filter(e => e.date !== pendingDeleteDate || ['bonus','other_allowance'].includes(e.type));
             }
+            const remainingWork = state.timeData.some(e => e.date === pendingDeleteDate && !['bonus','other_allowance'].includes(e.type));
+            if (!remainingWork) {
+                state.settings = state.settings || {};
+                state.settings.deletedDates = state.settings.deletedDates || {};
+                state.settings.deletedDates[pendingDeleteDate] = Date.now();
+            }
             saveState();
             render();
             showToast('မှတ်တမ်းကို ဖျက်ပြီးပါပြီ။');
@@ -7995,7 +8636,88 @@
             });
         }
 
-        loadState(); recomputeAllStoredRecords(); render(); checkAutoBackup(); handleEntryFlow();
+        const recoverMissingLocalRecords = () => {
+            const activeKey = getStateStorageKey();
+            const candidates = [];
+            try {
+                const scopedBefore = localStorage.getItem(activeKey + ':before-restore');
+                if (scopedBefore) candidates.push(scopedBefore);
+                if (window.AndroidBridge && typeof window.AndroidBridge.readLocalBackupCopy === 'function') {
+                    const nativeCopy = window.AndroidBridge.readLocalBackupCopy();
+                    if (nativeCopy && nativeCopy.trim()) candidates.push(nativeCopy);
+                }
+            } catch (_) {}
+
+            let recoveredAdded = 0;
+            for (const raw of candidates) {
+                try {
+                    const snap = robustParseAndNormalize(raw);
+                    if (!snap.timeData.length) continue;
+                    const beforeCount = state.timeData.length;
+                    const merged = mergeSyncStates(state, snap);
+                    if (merged.timeData.length > beforeCount) {
+                        recoveredAdded += (merged.timeData.length - beforeCount);
+                        merged.settings.lastModified = Date.now();
+                        localStorage.setItem(activeKey, JSON.stringify(merged));
+                        loadState();
+                        recomputeAllStoredRecords();
+                    }
+                } catch (_) {}
+            }
+            if (recoveredAdded > 0) {
+                const todayMonth = toYyyyMmDd(new Date()).slice(0, 7);
+                if (state.timeData.some(e => e.date && e.date.startsWith(todayMonth))) {
+                    state.currentDate = new Date();
+                    state.viewingYear = state.currentDate.getFullYear();
+                }
+                const jsonStr = JSON.stringify(state);
+                localStorage.setItem(activeKey, jsonStr);
+                window.AndroidBridge?.storeBackupCopy?.(jsonStr);
+                showToast(`ဖုန်းတွင်း Backup မှ မှတ်တမ်း ${recoveredAdded} ခု ပြန်ဖော်ပြီးပါပြီ`);
+            }
+        };
+
+        const recoverFromLocalVaultIfNeeded = async () => {
+            if (typeof LocalDeviceVault === 'undefined') return;
+            LocalDeviceVault.requestPersistence();
+            const activeKey = getStateStorageKey();
+            const entryMode = window.AndroidBridge?.getEntryMode?.() || localStorage.getItem('web_entry_mode') || 'NONE';
+            const isLoggedIn = Boolean(window.AndroidBridge?.isLoggedIn?.());
+            const targetKey = (!isLoggedIn && entryMode === 'NONE') ? BASIC_STATE_STORAGE_KEY : activeKey;
+            const vaultRecord = await LocalDeviceVault.read(targetKey);
+            if (vaultRecord && vaultRecord.json) {
+                try {
+                    const parsed = robustParseAndNormalize(vaultRecord.json);
+                    if (parsed.timeData.length > 0) {
+                        const canApply = (getStateStorageKey() === targetKey) || (entryMode === 'NONE' && !isLoggedIn && targetKey === BASIC_STATE_STORAGE_KEY);
+                        if (canApply) {
+                            const beforeCount = state.timeData.length;
+                            const merged = mergeSyncStates(state, parsed);
+                            if (merged.timeData.length > beforeCount) {
+                                merged.settings.lastModified = Date.now();
+                                localStorage.setItem(targetKey, JSON.stringify(merged));
+                                if (entryMode === 'NONE' && !isLoggedIn && targetKey === BASIC_STATE_STORAGE_KEY) {
+                                    window.AndroidBridge?.setEntryMode?.('BASIC');
+                                    getElement('entry-selection-overlay')?.classList.add('hidden');
+                                    getElement('login-overlay')?.classList.add('hidden');
+                                    applyBasicModeUI();
+                                }
+                                loadState();
+                                recomputeAllStoredRecords();
+                                render();
+                                const autoStatusEl = getElement('auto-backup-status-text');
+                                if (autoStatusEl) autoStatusEl.textContent = `ဖုန်းတွင်း သိမ်းထားသော မှတ်တမ်း ${state.timeData.length} ခုကို အလိုအလျောက် ပြန်ဖော်ပြီးပါပြီ`;
+                            }
+                        }
+                    }
+                } catch (_) {}
+            }
+            if (state.timeData && state.timeData.length > 0) {
+                setTimeout(() => LocalDeviceVault.write(activeKey, JSON.stringify(state), entryMode), 2500);
+            }
+        };
+
+        loadState(); recoverMissingLocalRecords(); recomputeAllStoredRecords(); render(); checkAutoBackup(); handleEntryFlow(); recoverFromLocalVaultIfNeeded();
     });
 </script>
 

@@ -21,3 +21,7 @@ local.properties
 *.apk
 /app/release/
 web_index.html
+scratch/
+.codex-attachments/
+*.keystore
+*.jks

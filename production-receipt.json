@@ -1,0 +1,11 @@
+{
+  "applicationId": "com.naylinhtike.salarytracker",
+  "publicUrl": "https://webdist-puce.vercel.app/",
+  "deploymentUrl": "https://webdist-j2k5n03cl-naylin.vercel.app",
+  "htmlSha256": "667276b377eba8bcf81ecb6f210a5eebd3342325c5a91b023beac883e5bda7fa",
+  "apkSha256": "7a0a177cc1847170048b420c885ee6a73fbf341fd7d650781db4424bd4e23243",
+  "apkBytes": 9179939,
+  "versionCode": 22,
+  "versionName": "1.2.19",
+  "verifiedAt": "2026-12-13T08:51:29.024Z"
+}

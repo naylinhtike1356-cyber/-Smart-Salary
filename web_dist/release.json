@@ -1,8 +1,8 @@
 {
-  "versionCode": 4,
-  "versionName": "1.2.1",
-  "apkUrl": "https://webdist-puce.vercel.app/SmartSalaryTracker.apk",
-  "sha256": "0dc8e1041f2fc7c23cb9a6cf3e48c531aedd7095f0cacdbef1271a6653d905ec",
-  "publishedAt": "2026-11-14T12:26:30Z",
-  "notes": "Four day types with automatic weekend and Korean public holiday selection in the calendar and multi-date entry. Existing records retain their saved types."
+    "versionCode":  22,
+    "versionName":  "1.2.19",
+    "apkUrl":  "https://webdist-puce.vercel.app/SmartSalaryTracker.apk",
+    "sha256":  "7a0a177cc1847170048b420c885ee6a73fbf341fd7d650781db4424bd4e23243",
+    "publishedAt":  "2026-12-09T09:11:12Z",
+    "notes":  "မှတ်တမ်းအသစ်ထည့်ရာတွင် အနားယူချိန် (Break Time) ကို Setting အတိုင်း Auto အပြင် မိမိစိတ်ကြိုက် 0 မှ 480 မိနစ်အထိ လွတ်လပ်စွာ ပြောင်းလဲသတ်မှတ်နိုင်ခြင်း။"
 }

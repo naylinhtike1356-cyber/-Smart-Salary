@@ -47,7 +47,11 @@ try {
     New-Item -ItemType Directory -Path ../scratch -Force | Out-Null
     # Values in this command are validated above; the file paths are fixed.
     # cmd preserves the curl separator which PowerShell removes in native calls.
-    $verifyCommand = "vercel.cmd curl / --deployment $deploymentUrl --scope $($project.orgId) -- -sS -o ../scratch/deploy-verification.html -D ../scratch/deploy-verification-headers.txt"
+    $curlCaArgs = ''
+    if ($env:CURL_CA_BUNDLE -and $env:CURL_CA_BUNDLE -match '^[A-Za-z0-9_:\\/.\- ]+$' -and (Test-Path -LiteralPath $env:CURL_CA_BUNDLE -PathType Leaf)) {
+        $curlCaArgs = "--cacert `"$($env:CURL_CA_BUNDLE)`" --ssl-revoke-best-effort "
+    }
+    $verifyCommand = "vercel.cmd curl / --deployment $deploymentUrl --scope $($project.orgId) -- -sS ${curlCaArgs}-o ../scratch/deploy-verification.html -D ../scratch/deploy-verification-headers.txt"
     & $env:ComSpec /d /s /c $verifyCommand
     if ($LASTEXITCODE -ne 0) { throw 'PRODUCTION ALERT: could not fetch the staged build. Original public alias was not assigned.' }
     & node ../scripts/production-integrity.mjs snapshot ../scratch/deploy-verification.html ../scratch/deploy-verification-headers.txt

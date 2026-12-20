@@ -420,6 +420,15 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        /** Read local device backup copy so local Basic/User data auto-recovers if WebView storage is cleared */
+        @JavascriptInterface
+        fun readLocalBackupCopy(): String {
+            return runCatching {
+                val file = AccountStorage.currentBackupFile(this@MainActivity)
+                if (file.exists() && file.length() > 0L) file.readText(Charsets.UTF_8) else ""
+            }.getOrDefault("")
+        }
+
         /** 4.1 - Schedule auto backup at day of month (1-31) and time (HH:mm) */
         @JavascriptInterface
         fun scheduleAutoBackup(enabled: Boolean, dayOfMonth: Int, timeHHmm: String) {
@@ -493,6 +502,30 @@ class MainActivity : AppCompatActivity() {
                     webView?.evaluateJavascript("if(typeof window.onCloudResult==='function')window.onCloudResult(false, ${JSONObject.quote(e.message ?: "Backup failed")}, null);", null)
                 }
             }
+        }
+
+        @JavascriptInterface
+        fun autoBackupToCloud(jsonData: String) {
+            val account = GoogleSignIn.getLastSignedInAccount(this@MainActivity)
+            if (account == null) {
+                runOnUiThread {
+                    webView?.evaluateJavascript("if(typeof window.onCloudResult==='function')window.onCloudResult(false, 'Google account not signed in', null);", null)
+                }
+                return
+            }
+            lifecycleScope.launch {
+                val result = googleDriveHelper.uploadBackup(account, jsonData)
+                result.onSuccess {
+                    webView?.evaluateJavascript("if(typeof window.onCloudResult==='function')window.onCloudResult(true, 'Auto Backup Success', null);", null)
+                }.onFailure { e ->
+                    webView?.evaluateJavascript("if(typeof window.onCloudResult==='function')window.onCloudResult(false, ${JSONObject.quote(e.message ?: "Auto backup failed")}, null);", null)
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun autoSyncFromCloud() {
+            triggerAutoCloudSync(force = true)
         }
 
         @JavascriptInterface
@@ -722,6 +755,39 @@ class MainActivity : AppCompatActivity() {
                     delay(1000)
                 }
             }
+        }
+    }
+
+    private var lastAutoSyncAtMs: Long = 0L
+
+    private fun triggerAutoCloudSync(force: Boolean = false) {
+        val account = GoogleSignIn.getLastSignedInAccount(this)
+        if (account == null) {
+            if (force) {
+                runOnUiThread {
+                    webView?.evaluateJavascript("if(typeof window.onAutoCloudSyncResult==='function')window.onAutoCloudSyncResult(false, null);", null)
+                }
+            }
+            return
+        }
+        val now = System.currentTimeMillis()
+        if (!force && now - lastAutoSyncAtMs < 10_000L) return
+        lastAutoSyncAtMs = now
+        lifecycleScope.launch {
+            val result = googleDriveHelper.downloadBackupIfExists(account)
+            result.onSuccess { data ->
+                val jsArg = if (data != null) JSONObject.quote(data) else "null"
+                webView?.evaluateJavascript("if(typeof window.onAutoCloudSyncResult==='function')window.onAutoCloudSyncResult(true, $jsArg);", null)
+            }.onFailure {
+                webView?.evaluateJavascript("if(typeof window.onAutoCloudSyncResult==='function')window.onAutoCloudSyncResult(false, null);", null)
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (pageLoaded) {
+            triggerAutoCloudSync(force = false)
         }
     }
 
